@@ -1,0 +1,36 @@
+{
+  "policy": {
+    "gradient_training_targets": "train split only",
+    "validation_split_use": "checkpoint selection, early stopping, recovery/regression, mechanism diagnostics",
+    "taco_test_use": "final frozen evaluation only"
+  },
+  "corpus_digest": "458d47e6318a16cd9114fda9b17619b27792347c4a25ec6de558938679f355ce",
+  "splits": {
+    "train": {
+      "corpus": 11877,
+      "rollouts": 20844,
+      "failed": 18374,
+      "passing": 2470,
+      "teacher_queued": 18374
+    },
+    "validation": {
+      "corpus": 955,
+      "rollouts": 1666,
+      "failed": 1458,
+      "passing": 208,
+      "teacher_queued": 1458
+    }
+  },
+  "contamination": {
+    "method": "by construction: all task ids come from problems.decontaminated.jsonl",
+    "removed_at_build": {
+      "total": 678,
+      "taco_test": 641,
+      "mbpp_plus": 22,
+      "humaneval": 15
+    },
+    "policy_sha256": "55051eff68306952a0ec836e8e5b664018e75eef39b78df0bf6704c06c275cf0",
+    "benchmark_pins": "provenance/decontamination_summary.json:evaluation_snapshot_pins",
+    "intersections_training_ids_x_benchmarks": 0
+  }
+}

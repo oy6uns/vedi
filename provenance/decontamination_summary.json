@@ -1,0 +1,89 @@
+{
+  "n_train": 13510,
+  "n_eval": 2745,
+  "n_removed": 678,
+  "n_review_candidates": 3353,
+  "removed_by_reason": {
+    "code_ngram_overlap": 580,
+    "exact_match": 15,
+    "minhash_near_duplicate": 83
+  },
+  "removed_by_benchmark": {
+    "humaneval": 15,
+    "mbpp_plus": 22,
+    "taco_test": 641
+  },
+  "thresholds": {
+    "shingle_size": 5,
+    "minhash_permutations": 128,
+    "lsh_bands": 16,
+    "jaccard_threshold": 0.7,
+    "code_ngram": 5,
+    "code_containment_threshold": 0.5,
+    "review_cosine_threshold": 0.8
+  },
+  "decontamination_policy": {
+    "removing_checks": [
+      "exact_match",
+      "minhash_near_duplicate",
+      "code_ngram_overlap"
+    ],
+    "review_only_checks": [
+      "cosine_review_candidate"
+    ],
+    "thresholds": {
+      "shingle_size": 5,
+      "minhash_permutations": 128,
+      "lsh_bands": 16,
+      "jaccard_threshold": 0.7,
+      "code_ngram": 5,
+      "code_containment_threshold": 0.5,
+      "review_cosine_threshold": 0.8
+    },
+    "note": "cosine flags are review artifacts and are never removed unless they also trigger a deterministic removing check"
+  },
+  "decontamination_policy_sha256": "55051eff68306952a0ec836e8e5b664018e75eef39b78df0bf6704c06c275cf0",
+  "evaluation_snapshot_pins": {
+    "humaneval": {
+      "dataset": "openai/openai_humaneval"
+    },
+    "mbpp_plus": {
+      "dataset": "evalplus/mbppplus"
+    },
+    "taco_test": {
+      "dataset": "BAAI/TACO",
+      "split": "test"
+    },
+    "livecodebench": {
+      "dataset": "livecodebench/code_generation_lite",
+      "dataset_revision": "0fe84c3912ea0c4d4a78037083943e8f0c4dd505",
+      "repo_commit": "28fef95ea8c9f7a547c8329f2cd3d32b92c1fa24",
+      "releases": [
+        "test.jsonl",
+        "test2.jsonl",
+        "test3.jsonl",
+        "test4.jsonl",
+        "test5.jsonl",
+        "test6.jsonl"
+      ],
+      "n_problems": 1055,
+      "contest_date_range": "2023-05-07 .. 2025-04-06"
+    },
+    "bigcodebench_hard": {
+      "dataset": "bigcode/bigcodebench-hard",
+      "dataset_revision": "298d2cc7b96612e15e47313c3603ee124cee0c1f",
+      "repo_commit": "09dd993f46c3fbf3a799465bb96d524edcb0b199",
+      "version": "v0.1.4",
+      "n_problems": 148
+    }
+  },
+  "benchmarks_loaded": {
+    "humaneval": 164,
+    "mbpp_plus": 378,
+    "taco_test": 1000,
+    "livecodebench": 1055,
+    "bigcodebench_hard": 148
+  },
+  "benchmarks_missing": {},
+  "coverage_complete": true
+}

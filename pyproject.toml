@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vedi"
+version = "0.1.0"
+description = "Verified Edit Distillation (VEDI) for Diffusion Language Models"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.4",
+    "transformers>=4.46.0,<4.50.0",
+    "datasets>=2.20",
+    "pyarrow>=15.0",
+    "pyyaml>=6.0",
+    "numpy>=1.26",
+    "requests>=2.31",
+]
+
+[project.optional-dependencies]
+teacher = ["vllm>=0.6.6"]
+eval = ["evalplus"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

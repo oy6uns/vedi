@@ -1,0 +1,39 @@
+# DreamOn (7B) training and evaluation settings (Tables 5 & 6)
+backbone: dreamon
+model_id: Dream-org/DreamOn-v0-7B
+model_type: variable_length
+
+training:
+  alignment_mode: exact_lcs
+  optimizer: adamw
+  betas: [0.9, 0.95]
+  weight_decay: 0.01
+  warmup_ratio: 0.1
+  lr: 1.0e-5
+  selector_lr: 1.0e-4
+  micro_batch: 1
+  grad_accum: 16
+  max_steps: 1114
+  max_length: 1024
+  dtype: bfloat16
+  save_every: 200
+  seeds: [42, 231, 10234]
+
+decoding:
+  temperature: 0.1
+  top_p: 0.9
+  init_masks: 128
+  expand_budget: 128
+  max_response_length: 256
+  rollout_temperatures: [0.1, 0.3]
+
+evaluation:
+  taco:
+    n_samples: 4
+    match_canvas: 768
+  humaneval:
+    n_samples: 4
+    match_canvas: 768
+  mbpp:
+    n_samples: 4
+    match_canvas: 1100

@@ -1,0 +1,25 @@
+# Repair teacher configuration (Appendix A.2 & Appendix E.1)
+model:
+  id: Qwen/Qwen2.5-Coder-32B-Instruct
+  revision: 381fc969f78efac66bc87ff7ddeadb7e73c218a7
+  license: Apache-2.0
+
+decoding:
+  temperature: 0.6
+  top_p: 0.95
+  n: 4
+  max_tokens: 768
+  seed_family: [42, 231, 10234, 2026]
+
+serving:
+  backend: vllm_offline
+  dtype: bfloat16
+  quantization: null
+  # Tensor parallel size must divide both attention heads (40) and KV heads (8): {1, 2, 4, 8}.
+  tensor_parallel_size: 2
+  gpu_memory_utilization: 0.92
+  max_model_len: 8192
+
+sandbox:
+  per_test_timeout_seconds: 10.0
+  memory_bytes: 4294967296

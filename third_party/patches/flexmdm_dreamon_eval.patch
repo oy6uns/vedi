@@ -1,0 +1,270 @@
+diff --git a/FlexMDM/evals/humaneval_compare/generate.py b/FlexMDM/evals/humaneval_compare/generate.py
+index 06bc5a8..0e7eda9 100644
+--- a/FlexMDM/evals/humaneval_compare/generate.py
++++ b/FlexMDM/evals/humaneval_compare/generate.py
+@@ -68,12 +68,33 @@ from .render_html import render_record_to_html
+ 
+ def parse_args() -> argparse.Namespace:
+     p = argparse.ArgumentParser(description=__doc__)
+-    p.add_argument("--model", required=True, choices=["flexmdm", "dreamcoder"])
++    p.add_argument("--model", required=True, choices=["flexmdm", "dreamcoder", "dreamon"])
+     p.add_argument("--dataset", required=True, choices=list(ALL_DATASETS),
+                    help="CLI dataset; HE/HE+ generate identical traces, as do "
+                         "MBPP/MBPP+. The +-variants only differ at pass@k.")
+     p.add_argument("--checkpoint-dir", default=None,
+                    help="Required when --model=flexmdm.")
++    p.add_argument("--dreamon-model", default=None,
++                   help="Local snapshot dir (or HF id) of Dream-org/DreamOn-v0-7B. "
++                        "Required when --model=dreamon.")
++    p.add_argument("--dreamon-init-masks", type=int, default=128,
++                   help="K initial [mask] tokens appended to the prompt "
++                        "(DreamOn grows/shrinks from here via <|expand|>/EOS).")
++    p.add_argument("--dreamon-expand-budget", type=int, default=128,
++                   help="Max number of <|expand|> events; total canvas = "
++                        "len(prompt)+K+1+budget (must stay <= 2048).")
++    p.add_argument("--dreamon-alg-temp", type=float, default=0.0,
++                   help="DreamOn alg_temp (randomises the confidence-based "
++                        "unmask order; 0.0 = deterministic unmasking order, "
++                        "matching Table 6 decoding settings).")
++    p.add_argument("--dreamon-match-canvas", type=int, default=None,
++                   help="FlexMDM canvas for this dataset (HE 768, MBPP 1100). When set, per task "
++                        "K+b = min(init_masks+expand_budget, canvas - FlexMDM boundary), K=ceil(total/2), so "
++                        "DreamOn's response capacity never exceeds FlexMDM's for the same task.")
++    p.add_argument("--dreamon-prompt-style", default="auto",
++                   choices=["auto", "raw", "instruct"],
++                   help="Prompt wrapper: auto uses the Dream-Coder mapping "
++                        "(HE instruct, MBPP raw).")
+     p.add_argument("--dreamcoder-model",
+                    default="Dream-org/Dream-Coder-v0-Base-7B",
+                    help="HF repo id or local path for Dream-Coder base.")
+@@ -202,6 +223,8 @@ def parse_args() -> argparse.Namespace:
+     args = p.parse_args()
+     if args.model == "flexmdm" and not args.checkpoint_dir:
+         p.error("--checkpoint-dir is required when --model=flexmdm")
++    if args.model == "dreamon" and not args.dreamon_model:
++        p.error("--dreamon-model is required when --model=dreamon")
+     return args
+ 
+ 
+@@ -533,6 +556,189 @@ def run_dreamcoder_unit(
+         torch.cuda.empty_cache()
+ 
+ 
++class _ForwardCounter:
++    """Count backbone forwards (DreamOn steps are adaptive, so this is the
++    only honest per-sample compute measure)."""
++    def __init__(self, module):
++        self.n = 0
++        self._h = module.register_forward_pre_hook(lambda *a: self._inc())
++    def _inc(self):
++        self.n += 1
++    def remove(self):
++        self._h.remove()
++
++
++def run_dreamon_unit(
++    *,
++    task: Task,
++    alg: str,
++    args: argparse.Namespace,
++    model: Any,
++    tokenizer: Any,
++    device: torch.device,
++    tokenizer_source: str,
++    gen_dataset: str,
++) -> None:
++    """DreamOn-v0-7B open-ended generation adapter.
++
++    Input is ``[bos] + prompt + K x [mask] + [eos]`` (DreamOn's documented
++    infilling format with an empty suffix). Generation ends when no mask
++    remains; DreamOn grows via ``<|expand|>`` and shrinks by predicting EOS at
++    a mask (EOS doubles as the delete signal, so a surviving EOS can only be
++    the terminal one). The response is ``[prompt_len : first EOS)``.
++
++    DreamOn's sampler hard-codes batch 1 (``x[0]``), so samples run one at a
++    time. Per-step history changes length (expand/delete), which the
++    fixed-shape record format cannot hold, so the record stores two snapshots
++    (initial, final) padded to the canvas; pass@k only reads ``sequences[-1]``.
++    Constants that must match FlexMDM's HE/MBPP protocol (temperature, top_p,
++    n) come from the shared CLI args; DreamOn-specific ones are recorded in meta.
++    """
++    prompt_style = (dreamcoder_prompt_style_for(gen_dataset)
++                    if args.dreamon_prompt_style == "auto" else args.dreamon_prompt_style)
++    input_ids_1, _attn_1, prompt_len = encode_dreamcoder_prompt(
++        tokenizer, task.prompt, add_bos=True, prompt_style=prompt_style
++    )
++    mask_id = int(tokenizer.mask_token_id)
++    eos_id = int(tokenizer.eos_token_id)
++    pad_id = int(tokenizer.pad_token_id if tokenizer.pad_token_id is not None else eos_id)
++    K = int(args.dreamon_init_masks)
++    budget = int(args.dreamon_expand_budget)
++    flex_slots = None
++    if args.dreamon_match_canvas:
++        # FlexMDM's response slots for THIS task: canvas - encoded boundary (BOS + separator
++        # included), computed with the same BPE. Raises ValueError when FlexMDM itself would
++        # have skipped the prompt as over-length -> we skip too (identical handicap).
++        try:
++            _i, _m, _pm, flex_boundary = encode_flexmdm_prompt(
++                tokenizer, task.prompt, max_length=int(args.dreamon_match_canvas),
++                pad_id=pad_id, prepend_bos=True)
++        except ValueError:
++            print(f"[dreamon] skip {task.task_id}: over-length for FlexMDM canvas {args.dreamon_match_canvas}", flush=True)
++            return
++        flex_slots = max(0, int(args.dreamon_match_canvas) - int(flex_boundary))
++        total = min(K + budget, flex_slots)
++        if total < 2:
++            print(f"[dreamon] skip {task.task_id}: FlexMDM slots {flex_slots} < 2", flush=True)
++            return
++        K = (total + 1) // 2
++        budget = total - K
++    prompt_ids = input_ids_1[0].tolist()
++    inp = prompt_ids + [mask_id] * K + [eos_id]
++    input_len = len(inp)
++    # DreamOn: max_length = max_new_tokens + input_len - num_masks; with
++    # max_new_tokens = K + budget the canvas is input_len + budget, which is
++    # exactly enough for `budget` expansions (each +1) without truncating the
++    # terminal EOS.
++    total_len = input_len + budget
++    ctx = int(getattr(model.config, "max_position_embeddings", 2048))
++    if total_len > min(2048, ctx):
++        raise ValueError(
++            f"task {task.task_id}: canvas {total_len} exceeds DreamOn context; "
++            f"reduce --dreamon-init-masks/--dreamon-expand-budget"
++        )
++    init_full = torch.full((1, total_len), pad_id, dtype=torch.long)
++    init_full[0, :input_len] = torch.tensor(inp, dtype=torch.long)
++    init_attn = torch.zeros((1, total_len), dtype=torch.bool)
++    init_attn[0, :input_len] = True
++
++    meta_base = {
++        "task_id": task.task_id,
++        "task_index": task.index,
++        "entry_point": task.entry_point,
++        "dataset": gen_dataset,
++        "model": "dreamon",
++        "alg": alg,
++        "temperature": float(args.temperature),
++        "top_p": float(args.top_p),
++        "init_masks": K,
++        "expand_budget": budget,
++        "init_masks_cli": int(args.dreamon_init_masks),
++        "expand_budget_cli": int(args.dreamon_expand_budget),
++        "match_canvas": args.dreamon_match_canvas,
++        "flexmdm_slots": flex_slots,
++        "max_new_tokens": K + budget,
++        "max_length": int(total_len),
++        "number_transfer_tokens": 1,
++        "pad_delete_to_right": False,
++        "alg_temp": float(args.dreamon_alg_temp),
++        "batch_size": 1,
++        "dreamon_model": args.dreamon_model,
++        # Recorded for checkpoint provenance verification; for a released model it is
++        # the snapshot the weights were loaded from.
++        "checkpoint_dir": args.dreamon_model,
++        "dreamon_prompt_style": prompt_style,
++        "tokenizer_source": tokenizer_source,
++    }
++
++    base_seed = stable_seed(task.task_id, "dreamon", alg)
++    for k in range(args.n_samples):
++        torch.manual_seed(base_seed + k)
++        x = torch.tensor([inp], dtype=torch.long, device=device)
++        counter = _ForwardCounter(model)
++        t0 = time.time()
++        gen = model.diffusion_generate(
++            x,
++            temperature=float(args.temperature),
++            top_p=float(args.top_p),
++            top_k=None,
++            alg=alg,
++            alg_temp=float(args.dreamon_alg_temp),
++            max_new_tokens=K + budget,
++            expand_budget=budget,
++            number_transfer_tokens=1,
++            pad_delete_to_right=False,
++            return_dict_in_generate=True,
++            output_history=True,
++        )
++        elapsed = time.time() - t0
++        n_fwd = counter.n
++        counter.remove()
++
++        seq = gen.sequences[0].tolist()[:total_len]
++        tail = seq[prompt_len:]
++        end = tail.index(eos_id) if eos_id in tail else len(tail)
++        real_len = prompt_len + end
++        final = torch.full((1, total_len), pad_id, dtype=torch.long)
++        final[0, :len(seq)] = torch.tensor(seq, dtype=torch.long)
++        final_attn = torch.zeros((1, total_len), dtype=torch.bool)
++        final_attn[0, :real_len] = True
++        lens = [int(h.shape[-1]) for h in gen.history]
++        n_expand = sum(1 for a, b in zip(lens, lens[1:]) if b > a)
++        n_delete = sum(1 for a, b in zip(lens, lens[1:]) if b < a)
++        masks_left = sum(1 for t in tail[:end] if t == mask_id)
++
++        sequences = stack_trajectory([init_full, final])          # (2, 1, L)
++        attn_masks = stack_attention([init_attn, final_attn])     # (2, 1, L)
++        ins_masks = torch.zeros((2, 1, total_len), dtype=torch.bool)
++        rec_path = record_path(args.output_root, gen_dataset, task.task_id, "dreamon", alg, k)
++        _save_with_insertion_masks(
++            rec_path,
++            prompt=task.prompt,
++            prompt_len=prompt_len,
++            sequences=sequences[:, 0, :].contiguous(),
++            attention_masks=attn_masks[:, 0, :].contiguous(),
++            insertion_masks=ins_masks[:, 0, :].contiguous(),
++            mask_id=mask_id,
++            pad_id=pad_id,
++            meta={**meta_base, "sample_k": int(k), "insertion_masks_stored": True,
++                  "n_forward": int(n_fwd), "wall_s": round(elapsed, 3),
++                  "n_expand_events": int(n_expand), "n_delete_events": int(n_delete),
++                  "response_len": int(end), "masks_remaining": int(masks_left),
++                  "cap_hit": bool(end >= K + budget), "expand_exhausted": bool(n_expand >= budget)},
++        )
++        out_html = html_path(args.output_root, gen_dataset, task.task_id, "dreamon", alg, k)
++        render_record_to_html(rec_path, out_html, tokenizer=tokenizer)
++        print(
++            f"[dreamon] {gen_dataset}/{task.task_id} alg={alg} sample={k} "
++            f"K={K} budget={budget} style={prompt_style} fwd={n_fwd} "
++            f"expand={n_expand} delete={n_delete} resp_len={end} took {elapsed:.1f}s",
++            flush=True,
++        )
++        del gen
++        torch.cuda.empty_cache()
++
++
+ def _save_with_insertion_masks(
+     path: str,
+     *,
+@@ -649,6 +855,17 @@ def main() -> None:
+                 f"(extra_excluded_strings={extra_strings})",
+                 flush=True,
+             )
++    elif args.model == "dreamon":
++        print(f"[load] DreamOn from {args.dreamon_model}", flush=True)
++        dtype = resolve_dtype(args.torch_dtype)
++        kwargs = {"torch_dtype": dtype, "trust_remote_code": True}
++        kwargs["attn_implementation"] = args.attn_implementation or "sdpa"
++        model = AutoModel.from_pretrained(args.dreamon_model, **kwargs).eval().to(device)
++        tokenizer = AutoTokenizer.from_pretrained(args.dreamon_model, trust_remote_code=True)
++        tokenizer_source = args.tokenizer_source or args.dreamon_model
++        meaningful_token_mask = None
++        if tokenizer.convert_tokens_to_ids("<|expand|>") in (None, tokenizer.unk_token_id):
++            raise RuntimeError("DreamOn tokenizer lacks <|expand|>; wrong model path?")
+     else:
+         print(f"[load] Dream-Coder from {args.dreamcoder_model}", flush=True)
+         dtype = resolve_dtype(args.torch_dtype)
+@@ -688,6 +905,13 @@ def main() -> None:
+                 gen_dataset=gen_dataset,
+                 meaningful_token_mask=meaningful_token_mask,
+             )
++        elif args.model == "dreamon":
++            run_dreamon_unit(
++                task=task, alg=alg, args=args,
++                model=model, tokenizer=tokenizer,
++                device=device, tokenizer_source=tokenizer_source,
++                gen_dataset=gen_dataset,
++            )
+         else:
+             run_dreamcoder_unit(
+                 task=task, alg=alg, args=args,

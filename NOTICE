@@ -1,0 +1,10 @@
+VEDI (Verified Edit Distillation for Diffusion Language Models)
+Copyright 2027 VEDI Authors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-Party Notices:
+- src/vedi/sampling/fastdllm_dream/ adapts inference utilities from Fast-dLLM
+  (https://github.com/NVlabs/Fast-dLLM); see src/vedi/sampling/fastdllm_dream/LICENSE.fast_dllm.
+- External backbones (FlexMDM, DreamOn, Dream-Coder, DiffuCoder) and evaluation
+  harnesses remain governed by their respective upstream licenses; see third_party/README.md.

@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Local secrets & environment files
+.env
+configs/paths.env
+*.key
+*.pem
+
+# Data, checkpoints, and experiment outputs (root-level only so src/vedi/data/ is tracked)
+/data/
+/datasets/
+/checkpoints/
+/runs/
+/rollouts/
+/eval_out/
+/teacher_cache/
+/outputs/
+/logs/
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.parquet
+
+# External clones
+third_party/genuine-any-order/
+third_party/DreamOn/
+third_party/Fast-dLLM/
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
+*.swp
